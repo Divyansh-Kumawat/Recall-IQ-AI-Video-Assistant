@@ -1,44 +1,29 @@
-# ── AI Meeting Assistant ── requirements.txt ──────────────────────────────────
-# Python >= 3.10 recommended
+# ── Recall IQ ── requirements.txt ─────────────────────────────────────────────
+# Python >= 3.10. FFmpeg must be installed separately and be on PATH.
 
-# ── Audio / Video acquisition ─────────────────────────────────────────────────
-yt-dlp>=2024.4.9                  # Download audio from YouTube URLs
-pydub>=0.25.1                     # Audio file manipulation / format conversion
-ffmpeg-python>=0.2.0              # FFmpeg bindings (FFmpeg binary must be installed separately)
+# ── Audio / video acquisition ─────────────────────────────────────────────────
+yt-dlp>=2024.4.9                  # Download audio from YouTube (and other sites)
+pydub>=0.25.1                     # Audio conversion / chunking (uses FFmpeg)
+audioop-lts>=0.2.1; python_version >= "3.13"   # pydub needs audioop, removed in 3.13
 
-# ── Speech-to-Text (local Whisper) ────────────────────────────────────────────
-openai-whisper>=20231117          # OpenAI Whisper (runs locally)
-torch>=2.2.0                      # PyTorch backend for Whisper
-torchaudio>=2.2.0                 # Audio utilities for PyTorch
+# ── Speech-to-text ────────────────────────────────────────────────────────────
+openai-whisper>=20231117          # Local Whisper (english)
+torch>=2.2.0                      # Whisper backend
+requests>=2.32.0                  # Sarvam AI API (hinglish)
 
-# ── Translation (Hindi → English) ─────────────────────────────────────────────
-deep-translator>=1.11.4           # Lightweight translation wrapper (Google backend)
+# ── LLM orchestration — LangChain LCEL + Mistral ──────────────────────────────
+langchain-core>=0.3.0
+langchain-mistralai>=0.2.0
+langchain-text-splitters>=0.3.0
 
-# ── LLM Orchestration — LangChain LCEL + Mistral ──────────────────────────────
-langchain>=0.2.0
-langchain-core>=0.2.0
-langchain-community>=0.2.0
-langchain-mistralai>=0.1.0        # LangChain wrapper for Mistral API
-mistralai>=0.4.0                  # Official Mistral Python client
+# ── RAG ───────────────────────────────────────────────────────────────────────
+langchain-chroma>=0.1.4
+chromadb>=0.5.0
+langchain-huggingface>=0.1.0
+sentence-transformers>=3.0.0
 
-# ── RAG Pipeline ──────────────────────────────────────────────────────────────
-chromadb>=0.5.0                   # Local vector store
-sentence-transformers>=3.0.0      # HuggingFace embedding models
-langchain-huggingface>=0.0.3      # LangChain ↔ HuggingFace embeddings bridge
-huggingface-hub>=0.23.0           # Model downloading from HuggingFace Hub
-tiktoken>=0.7.0                   # Token counting for text splitting
-
-# ── Streamlit UI ──────────────────────────────────────────────────────────────
-streamlit>=1.35.0
-streamlit-extras>=0.4.0           # Additional Streamlit widgets / utilities
-watchdog>=4.0.0                   # File-change watcher (improves Streamlit hot-reload)
-
-# ── PDF & TXT Export ──────────────────────────────────────────────────────────
-reportlab>=4.2.0                  # PDF generation
-fpdf2>=2.7.9                      # Lightweight alternative PDF library
+# ── UI ────────────────────────────────────────────────────────────────────────
+streamlit>=1.40.0                 # needs st.container(key=...), st.status, st.chat_input
 
 # ── Utilities ─────────────────────────────────────────────────────────────────
-python-dotenv>=1.0.0              # Load API keys from .env
-numpy>=1.26.0
-tqdm>=4.66.0                      # Progress bars
-requests>=2.32.0
+python-dotenv>=1.0.0

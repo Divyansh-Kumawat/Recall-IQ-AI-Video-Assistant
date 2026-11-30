@@ -1,2 +1,13 @@
+# Secrets
 .env
-.venv
+.streamlit/secrets.toml
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# Runtime data (downloaded audio, uploads, vector DB)
+downloads/
+downloades/
+vector_db/

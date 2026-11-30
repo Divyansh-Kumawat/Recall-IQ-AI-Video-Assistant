@@ -1,80 +1,47 @@
-from dotenv import load_dotenv
-load_dotenv()
-from langchain_mistralai import ChatMistralAI
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.output_parsers import StrOutputParser
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_core.runnables import RunnablePassthrough, RunnableLambda
 
-import os 
-api_key = os.getenv("MISTRAL_API_KEY")
-def get_llm():
-    return ChatMistralAI(model_name = "mistral-small-latest",api_key=os.getenv("MISTRAL_API_KEY"),temperature=0.3)
+from core.llm import text_chain
+
+MAP_PROMPT = (
+    "Summarize this portion of a meeting transcript concisely. "
+    "Keep names, numbers, decisions and commitments."
+)
+REDUCE_PROMPT = (
+    "You are an expert meeting summarizer. Combine these partial summaries "
+    "into one final professional meeting summary in bullet points."
+)
+SINGLE_PROMPT = (
+    "You are an expert meeting summarizer. Write a professional summary of "
+    "this meeting transcript in bullet points."
+)
+TITLE_PROMPT = (
+    "Based on the meeting transcript, generate a short professional meeting title "
+    "(max 8 words). Only return the title, nothing else."
+)
 
 
-def split_transcript(transcript: str) -> list:
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size = 3000,
-        chunk_overlap = 200
-    )
-
+def split_transcript(transcript: str) -> list[str]:
+    splitter = RecursiveCharacterTextSplitter(chunk_size=3000, chunk_overlap=200)
     return splitter.split_text(transcript)
 
-def summarize(transcript : str) -> str:
-    llm = get_llm()
 
-    map_prompt = ChatPromptTemplate.from_messages(
-        [
-        ("system", "Summarize this portion of a meeting transcript concisely."),
-        ("human", "{text}"),
-    ]
-    )
-
-    map_chain = map_prompt | llm | StrOutputParser()
-
+def summarize(transcript: str) -> str:
     chunks = split_transcript(transcript)
+    if not chunks:
+        return "No content to summarize."
 
-    chunk_summaries = [map_chain.invoke({"text" : chunk}) for chunk in chunks]
+    # Short transcript: one call is enough (no map-reduce round trip).
+    if len(chunks) == 1:
+        return text_chain(SINGLE_PROMPT).invoke({"text": chunks[0]})
 
-    combined = "\n\n".join(chunk_summaries)
-
-    combined_prompt = ChatPromptTemplate.from_messages(
-        [
-        (
-            "system",
-            "You are an expert meeting summarizer. Combine these partial summaries "
-            "into one final professional meeting summary in bullet points.",
-        ),
-        ("human", "{text}"),
-    ]
+    # Map step runs concurrently instead of one chunk at a time.
+    partials = text_chain(MAP_PROMPT).batch(
+        [{"text": chunk} for chunk in chunks],
+        config={"max_concurrency": 4},
     )
-
-    combined_chain = (
-        RunnablePassthrough() | RunnableLambda(lambda x:{"text":x}) | combined_prompt | llm | StrOutputParser()
-    )
-
-    return combined_chain.invoke(combined)
-
-def generate_title(transcipt : str) -> str:
-    llm = get_llm()
-
-    
-
-    title_chain = (
-        RunnablePassthrough() | RunnableLambda(lambda x:{"text":x}) | 
-        ChatPromptTemplate.from_messages([
-             (
-                "system",
-                "Based on the meeting transcript, generate a short professional meeting title "
-                "(max 8 words). Only return the title, nothing else.",
-            ),
-            ("human", "{text}"),
-        ])
-        | llm
-        |StrOutputParser()
-    )
-
-    return title_chain.invoke(transcipt[:2000])
+    return text_chain(REDUCE_PROMPT).invoke({"text": "\n\n".join(partials)})
 
 
-
+def generate_title(transcript: str) -> str:
+    title = text_chain(TITLE_PROMPT).invoke({"text": transcript[:2000]})
+    return title.strip().strip('"').strip("*").strip()

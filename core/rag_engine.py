@@ -1,97 +1,82 @@
-import os
-from langchain_mistralai import ChatMistralAI
-from langchain_core.prompts import ChatPromptTemplate
+from collections.abc import Iterator
+
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.output_parsers import StrOutputParser
-from langchain_core.runnables import RunnablePassthrough, RunnableLambda
-from core.vector_store import build_vector_store, load_vector_store, get_retriever
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.runnables import RunnableLambda
 
-def get_llm():
-    return ChatMistralAI(
-        model_name="mistral-small-latest",
-        api_key=os.getenv("MISTRAL_API_KEY"),
-        temperature=0.3,
-    )
+from core.llm import get_llm
+from core.vector_store import build_vector_store, get_retriever, load_vector_store
 
-def format_docs(docs):
-    return "\n\n".join([doc.page_content for doc in docs])
+# How many previous chat messages are sent along with a new question.
+MAX_HISTORY_MESSAGES = 6
 
-def build_rag_chain(transcript:str):
-
-    vector_store = build_vector_store(transcript)
-
-    retriever = get_retriever(vector_store, k = 4)
-
-    llm = get_llm()
-
-    prompt = ChatPromptTemplate.from_messages(
-
-        [(
-            "system",
-            """You are an expert meeting assistant. Answer the user's question 
+SYSTEM_PROMPT = """You are an expert meeting assistant. Answer the user's question
 based ONLY on the meeting transcript context provided below.
 
-If the answer is not found in the context, say: 
+If the answer is not found in the context, say:
 "I could not find this information in the meeting transcript."
 
 Always be concise and precise. If quoting someone, mention it clearly.
 
 Context from meeting transcript:
-{context}""",
-        ),
-        ("human", "{question}"),
-    ]
-    )
+{context}"""
 
-    #full LCEL Rag pipeline 
-
-    rag_chain = (
-
-        {"context" : retriever | RunnableLambda(format_docs),
-         "question": RunnablePassthrough()
-         }
-         |prompt|llm|StrOutputParser()
-    )
-
-    return rag_chain
+PROMPT = ChatPromptTemplate.from_messages([
+    ("system", SYSTEM_PROMPT),
+    MessagesPlaceholder("history", optional=True),
+    ("human", "{question}"),
+])
 
 
-def load_rag_chain():
-    vector_store = load_vector_store()
-    retriver = get_retriever()
+def format_docs(docs) -> str:
+    return "\n\n".join(doc.page_content for doc in docs)
 
-    llm = get_llm()
-    prompt = ChatPromptTemplate.from_messages([
-        (
-            "system",
-            """You are an expert meeting assistant. Answer the user's question 
-based ONLY on the meeting transcript context provided below.
 
-If the answer is not found in the context, say: 
-"I could not find this information in the meeting transcript."
+def _retrieval_query(inputs: dict) -> str:
+    # Follow-ups like "who owns that?" retrieve poorly on their own, so
+    # include the previous user question in the search query.
+    previous = [m.content for m in inputs.get("history", []) if isinstance(m, HumanMessage)]
+    if previous:
+        return f"{previous[-1]}\n{inputs['question']}"
+    return inputs["question"]
 
-Always be concise and precise. If quoting someone, mention it clearly.
 
-Context from meeting transcript:
-{context}""",
-        ),
-        ("human", "{question}"),
-    ])
-
-    rag_chain = (
+def _make_chain(vector_store, k: int = 4):
+    retriever = get_retriever(vector_store, k=k)
+    return (
         {
-            "context":  retriver| RunnableLambda(format_docs),
-            "question": RunnablePassthrough(),
+            "context": RunnableLambda(_retrieval_query) | retriever | RunnableLambda(format_docs),
+            "question": RunnableLambda(lambda x: x["question"]),
+            "history": RunnableLambda(lambda x: x.get("history", [])),
         }
-        | prompt
-        | llm
+        | PROMPT
+        | get_llm(0.3)
         | StrOutputParser()
     )
 
-    return rag_chain
+
+def build_rag_chain(transcript: str):
+    return _make_chain(build_vector_store(transcript))
 
 
-def ask_question(rag_chain, question:str) -> str:
-    print(f"Question : {question}")
-    answer = rag_chain.invoke(question)
-    print(f"answer :{answer}")
-    return answer
+def load_rag_chain(collection_name: str):
+    """Rebuild a chain for a previously analysed meeting."""
+    return _make_chain(load_vector_store(collection_name))
+
+
+def _to_messages(history: list[dict] | None) -> list:
+    messages = []
+    for msg in (history or [])[-MAX_HISTORY_MESSAGES:]:
+        cls = HumanMessage if msg["role"] == "user" else AIMessage
+        messages.append(cls(content=msg["content"]))
+    return messages
+
+
+def ask_question(rag_chain, question: str, history: list[dict] | None = None) -> str:
+    """history: list of {"role": "user"|"assistant", "content": str} from earlier turns."""
+    return rag_chain.invoke({"question": question, "history": _to_messages(history)})
+
+
+def stream_answer(rag_chain, question: str, history: list[dict] | None = None) -> Iterator[str]:
+    yield from rag_chain.stream({"question": question, "history": _to_messages(history)})

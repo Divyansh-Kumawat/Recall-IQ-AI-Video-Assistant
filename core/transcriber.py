@@ -1,61 +1,55 @@
-import whisper
 import os
+
 import requests
+import torch
+import whisper
 from pydub import AudioSegment
+
+from core.config import get_setting, require_setting
 
 # Sarvam's sync STT-translate API rejects audio longer than 30s.
 # We slice each chunk into 25s pieces (with a 5s safety margin) before sending.
 SARVAM_PIECE_SECONDS = 25
-
-
-WHISPER_MODEL = os.getenv("WHISPER_MODEL", "small")
-
-
-SARVAM_API_KEY = os.getenv("SARVAM_API_KEY")
 SARVAM_STT_TRANSLATE_URL = "https://api.sarvam.ai/speech-to-text-translate"
-SARVAM_MODEL = os.getenv("SARVAM_STT_MODEL", "saaras:v2.5")
 
 _model = None
+_model_name = None
 
 
 def load_model():
-
-    global _model  
-
-    if _model is None: 
-        print(f"Loading Whisper model: {WHISPER_MODEL} ...")
-        _model = whisper.load_model(WHISPER_MODEL) 
+    """Load Whisper once per process (settings are read at call time, after .env is loaded)."""
+    global _model, _model_name
+    name = get_setting("WHISPER_MODEL", "small")
+    if _model is None or _model_name != name:
+        print(f"Loading Whisper model: {name} ...")
+        _model = whisper.load_model(name)
+        _model_name = name
         print("Whisper model loaded.")
-    return _model 
+    return _model
 
 
 def transcribe_chunk_whisper(chunk_path: str) -> str:
+    model = load_model()
+    # fp16 only works on GPU; passing it explicitly avoids a warning on CPU.
+    result = model.transcribe(chunk_path, task="transcribe", fp16=torch.cuda.is_available())
+    return result["text"].strip()
 
-    model = load_model()  
 
-    result = model.transcribe(chunk_path, task="transcribe")  
-    return result["text"]  
-
-
-def _send_to_sarvam(piece_path: str) -> str:
+def _send_to_sarvam(session: requests.Session, piece_path: str) -> str:
     """Send one ≤30s WAV file to Sarvam and return the English transcript."""
-    headers = {"api-subscription-key": SARVAM_API_KEY}
-
     with open(piece_path, "rb") as f:
-        files = {"file": (os.path.basename(piece_path), f, "audio/wav")}
-        data = {"model": SARVAM_MODEL, "with_diarization": "false"}
-        response = requests.post(
+        response = session.post(
             SARVAM_STT_TRANSLATE_URL,
-            headers=headers,
-            files=files,
-            data=data,
+            files={"file": (os.path.basename(piece_path), f, "audio/wav")},
+            data={
+                "model": get_setting("SARVAM_STT_MODEL", "saaras:v2.5"),
+                "with_diarization": "false",
+            },
             timeout=120,
         )
 
     if not response.ok:
-        print(f"\n❌ Sarvam returned {response.status_code}")
-        print(f"Response body: {response.text}\n")
-        response.raise_for_status()
+        raise RuntimeError(f"Sarvam API returned {response.status_code}: {response.text[:500]}")
 
     return response.json().get("transcript", "")
 
@@ -65,31 +59,26 @@ def transcribe_chunk_sarvam(chunk_path: str) -> str:
     Sarvam sync API only accepts ≤30s audio. We split this chunk into
     25-second pieces, send each separately, and join the transcripts.
     """
-    if not SARVAM_API_KEY:
-        raise RuntimeError("SARVAM_API_KEY is not set in environment / .env")
+    api_key = require_setting("SARVAM_API_KEY")
 
     audio = AudioSegment.from_wav(chunk_path)
     piece_ms = SARVAM_PIECE_SECONDS * 1000
-
-    full_text = ""
     total_pieces = (len(audio) + piece_ms - 1) // piece_ms
 
-    for i, start in enumerate(range(0, len(audio), piece_ms)):
-        piece = audio[start: start + piece_ms]
-        piece_path = f"{chunk_path}_sv_{i}.wav"
-        piece.export(piece_path, format="wav")
+    texts = []
+    with requests.Session() as session:
+        session.headers["api-subscription-key"] = api_key
+        for i, start in enumerate(range(0, len(audio), piece_ms)):
+            piece_path = f"{chunk_path}_sv_{i}.wav"
+            audio[start: start + piece_ms].export(piece_path, format="wav")
+            try:
+                print(f"  → Sarvam piece {i + 1}/{total_pieces} ...")
+                texts.append(_send_to_sarvam(session, piece_path))
+            finally:
+                if os.path.exists(piece_path):
+                    os.remove(piece_path)
 
-        try:
-            print(f"  → Sarvam piece {i + 1}/{total_pieces} ...")
-            full_text += _send_to_sarvam(piece_path) + " "
-        finally:
-            if os.path.exists(piece_path):
-                os.remove(piece_path)
-
-    return full_text.strip()
-
-   
-
+    return " ".join(t.strip() for t in texts if t.strip())
 
 
 def transcribe_chunk(chunk_path: str, language: str = "english") -> str:
@@ -104,20 +93,13 @@ def transcribe_chunk(chunk_path: str, language: str = "english") -> str:
 
 
 def transcribe_all(chunks: list, language: str = "english") -> str:
-
-    full_transcript = "" 
-
     engine = "Sarvam AI" if language.lower() == "hinglish" else "Whisper"
     print(f"Using {engine} for transcription.")
 
-    for i, chunk in enumerate(chunks):  
-
+    texts = []
+    for i, chunk in enumerate(chunks):
         print(f"Transcribing chunk {i + 1}/{len(chunks)}...")
-
-        text = transcribe_chunk(chunk, language=language)  
-
-        full_transcript += text + " "  
+        texts.append(transcribe_chunk(chunk, language=language))
 
     print("Transcription complete.")
-
-    return full_transcript.strip()  
+    return " ".join(t for t in texts if t).strip()
