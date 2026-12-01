@@ -25,7 +25,7 @@ streamlit run app.py   # web UI
 python main.py         # command-line version
 ```
 
-## Project layout
+## Project  layout
 
 | Path | Purpose |
 |---|---|
